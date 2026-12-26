@@ -28,7 +28,7 @@ PAUSA_API_SEGUNDOS = 8.5  # Respeita o limite gratuito por minuto da Twelve Data
 
 
 def buscar_candles(par: str) -> pd.DataFrame:
-    url = "https://twelvedata.com"
+    url = "https://twelvedata.com/time_series"
     params = {
         "symbol": par,
         "interval": INTERVALO,
@@ -204,7 +204,7 @@ def avaliar_par(par: str) -> str | None:
 
 
 def enviar_telegram(texto: str) -> None:
-    url = f"https://telegram.org{TELEGRAM_TOKEN}/sendMessage"
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     resp = requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": texto}, timeout=15)
     resp.raise_for_status()
 
@@ -232,3 +232,7 @@ def main() -> None:
             print(f"Falha em {par}: {erro}")
         if i < len(PARES) - 1:
             time.sleep(PAUSA_API_SEGUNDOS)
+
+
+if __name__ == "__main__":
+    main()
