@@ -193,13 +193,19 @@ def avaliar_par(par: str) -> str | None:
     agora = datetime.now(brt)
     fim_janela = agora + timedelta(minutes=5 * JANELA_CANDLES)
 
+    pip = 0.01 if "JPY" in par else 0.0001
+    sl_pips = abs(preco - sl) / pip
+    tp_pips = abs(tp - preco) / pip
+    icone = "🟢" if direcao == "COMPRA" else "🔴"
+
     return (
-        f"JANELA DE {direcao} | {par} (M5)\n"
-        f"Prob. direção: {prob_dir:.1%} | Prob. timing: {prob_tim:.1%}\n"
-        f"Faixa ideal de entrada: {zona_min:.{casas}f} a {zona_max:.{casas}f}\n"
-        f"Validade da janela: {agora:%H:%M} até {fim_janela:%H:%M} (BRT)\n"
-        f"Stop Loss sugerido: {sl:.{casas}f}\n"
-        f"Take Profit sugerido: {tp:.{casas}f}"
+        f"{icone} JANELA DE {direcao} | {par} (M5)\n"
+        f"📊 Direção: {prob_dir:.1%} | Timing: {prob_tim:.1%}\n"
+        f"💲 Preço atual: {preco:.{casas}f}\n"
+        f"🎯 Faixa ideal: {zona_min:.{casas}f} a {zona_max:.{casas}f}\n"
+        f"⏱️ Validade: {agora:%H:%M} até {fim_janela:%H:%M} (BRT)\n"
+        f"🛑 Stop Loss: {sl:.{casas}f} ({sl_pips:.1f} pips)\n"
+        f"✅ Take Profit: {tp:.{casas}f} ({tp_pips:.1f} pips)"
     )
 
 
