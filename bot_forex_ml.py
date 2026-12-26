@@ -1,0 +1,234 @@
+import os
+import time
+from datetime import datetime, timedelta, timezone
+import numpy as np
+import pandas as pd
+import requests
+from zoneinfo import ZoneInfo
+from sklearn.linear_model import LogisticRegression
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+# =========================
+# CONFIGURAÇÕES PRINCIPAIS
+# =========================
+TWELVE_API_KEY = os.environ["TWELVE_API_KEY"]
+TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
+TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
+
+PARES = ["EUR/USD", "GBP/USD", "AUD/USD", "USD/JPY", "EUR/JPY"]
+INTERVALO = "5min"
+CANDLES_HISTORICO = 500
+
+HORIZONTE_DIRECAO = 6     # Avalia direção em 6 candles (30 min no M5)
+JANELA_CANDLES = 2        # Validade da janela de entrada: 2 candles (10 min)
+LIMIAR_DIRECAO = 0.58     # Probabilidade mínima de direção (58%)
+LIMIAR_TIMING = 0.56      # Probabilidade mínima de bom ponto de entrada (56%)
+PAUSA_API_SEGUNDOS = 8.5  # Respeita o limite gratuito por minuto da Twelve Data
+
+
+def buscar_candles(par: str) -> pd.DataFrame:
+    url = "https://twelvedata.com"
+    params = {
+        "symbol": par,
+        "interval": INTERVALO,
+        "outputsize": CANDLES_HISTORICO,
+        "apikey": TWELVE_API_KEY,
+        "format": "JSON",
+    }
+    resp = requests.get(url, params=params, timeout=20)
+    resp.raise_for_status()
+    dados = resp.json()
+
+    if "values" not in dados:
+        raise RuntimeError(f"Erro da Twelve Data em {par}: {dados.get('message', dados)}")
+
+    df = pd.DataFrame(dados["values"]).iloc[::-1].reset_index(drop=True)
+    for col in ["open", "high", "low", "close"]:
+        df[col] = df[col].astype(float)
+    df["datetime"] = pd.to_datetime(df["datetime"], utc=True)
+    return df
+
+
+def calcular_features(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
+    d = df.copy()
+    close = d["close"]
+    high = d["high"]
+    low = d["low"]
+
+    # 4 EMAs: 9, 21, 50 e 200 períodos (usadas apenas como features)
+    for p in (9, 21, 50, 200):
+        d[f"ema_{p}"] = close.ewm(span=p, adjust=False).mean()
+        d[f"dist_ema_{p}"] = (close - d[f"ema_{p}"]) / close
+
+    d["incl_ema_9"] = d["ema_9"].pct_change(3)
+    d["incl_ema_21"] = d["ema_21"].pct_change(3)
+    d["spread_9_21"] = (d["ema_9"] - d["ema_21"]) / close
+    d["spread_50_200"] = (d["ema_50"] - d["ema_200"]) / close
+
+    # Bandas de Bollinger (20, 2 desvios)
+    bb_mid = close.rolling(20).mean()
+    bb_std = close.rolling(20).std()
+    bb_up = bb_mid + 2 * bb_std
+    bb_low = bb_mid - 2 * bb_std
+    d["bb_pos"] = (close - bb_low) / (bb_up - bb_low).replace(0, np.nan)
+    d["bb_largura"] = (bb_up - bb_low) / bb_mid
+
+    # RSI (14 períodos)
+    delta = close.diff()
+    ganho = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+    perda = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+    rs = ganho / perda.replace(0, np.nan)
+    d["rsi_14"] = 100 - (100 / (1 + rs))
+
+    # ATR e ADX (14 períodos)
+    prev_close = close.shift(1)
+    tr = pd.concat(
+        [high - low, (high - prev_close).abs(), (low - prev_close).abs()],
+        axis=1,
+    ).max(axis=1)
+    d["atr"] = tr.ewm(alpha=1 / 14, adjust=False).mean()
+    d["atr_pct"] = d["atr"] / close
+
+    up_move = high.diff()
+    down_move = -low.diff()
+    plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
+    minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
+    plus_di = 100 * pd.Series(plus_dm, index=d.index).ewm(alpha=1 / 14, adjust=False).mean() / d["atr"]
+    minus_di = 100 * pd.Series(minus_dm, index=d.index).ewm(alpha=1 / 14, adjust=False).mean() / d["atr"]
+    dx = 100 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan)
+    d["adx_14"] = dx.ewm(alpha=1 / 14, adjust=False).mean()
+    d["di_diff"] = plus_di - minus_di
+
+    # Contexto de tempo (hora cíclica) e micro-recuo recente
+    hora = d["datetime"].dt.hour + d["datetime"].dt.minute / 60.0
+    d["hora_sin"] = np.sin(2 * np.pi * hora / 24.0)
+    d["hora_cos"] = np.cos(2 * np.pi * hora / 24.0)
+    d["recuo_3"] = close.pct_change(3)
+
+    colunas_features = [
+        "dist_ema_9", "dist_ema_21", "dist_ema_50", "dist_ema_200",
+        "incl_ema_9", "incl_ema_21", "spread_9_21", "spread_50_200",
+        "bb_pos", "bb_largura", "rsi_14", "adx_14", "di_diff",
+        "atr_pct", "hora_sin", "hora_cos", "recuo_3",
+    ]
+    return d, colunas_features
+
+
+def criar_modelo() -> object:
+    return make_pipeline(
+        StandardScaler(),
+        LogisticRegression(C=0.5, max_iter=500, class_weight="balanced"),
+    )
+
+
+def avaliar_par(par: str) -> str | None:
+    df_bruto = buscar_candles(par)
+    d, features = calcular_features(df_bruto)
+
+    # Alvo 1: direção nos próximos HORIZONTE_DIRECAO candles
+    retorno_futuro = d["close"].shift(-HORIZONTE_DIRECAO) - d["close"]
+    d["alvo_alta"] = (retorno_futuro > 0.15 * d["atr"]).astype(int)
+
+    # Alvo 2 (timing): existe janela de entrada melhor nos próximos 2 candles
+    # seguida de deslocamento a favor maior que o recuo contra?
+    min_janela = pd.concat([d["low"].shift(-1), d["low"].shift(-2)], axis=1).min(axis=1)
+    max_janela = pd.concat([d["high"].shift(-1), d["high"].shift(-2)], axis=1).max(axis=1)
+    max_futuro = d["high"].iloc[::-1].rolling(HORIZONTE_DIRECAO).max().iloc[::-1].shift(-1)
+    min_futuro = d["low"].iloc[::-1].rolling(HORIZONTE_DIRECAO).min().iloc[::-1].shift(-1)
+
+    d["timing_compra"] = (
+        (min_janela >= d["close"] - 0.65 * d["atr"])
+        & (max_futuro >= d["close"] + 1.10 * d["atr"])
+    ).astype(int)
+    d["timing_venda"] = (
+        (max_janela <= d["close"] + 0.65 * d["atr"])
+        & (min_futuro <= d["close"] - 1.10 * d["atr"])
+    ).astype(int)
+
+    treino = d.iloc[:-HORIZONTE_DIRECAO].dropna(subset=features).copy()
+    atual = d.iloc[[-1]].dropna(subset=features)
+    if len(treino) < 180 or atual.empty:
+        return None
+
+    X_treino = treino[features]
+    X_atual = atual[features]
+
+    mod_dir = criar_modelo().fit(X_treino, treino["alvo_alta"])
+    p_alta = float(mod_dir.predict_proba(X_atual)[0][1])
+    p_baixa = 1.0 - p_alta
+
+    mod_t_compra = criar_modelo().fit(X_treino, treino["timing_compra"])
+    p_timing_compra = float(mod_t_compra.predict_proba(X_atual)[0][1])
+
+    mod_t_venda = criar_modelo().fit(X_treino, treino["timing_venda"])
+    p_timing_venda = float(mod_t_venda.predict_proba(X_atual)[0][1])
+
+    preco = float(atual["close"].iloc[0])
+    atr = float(atual["atr"].iloc[0])
+    casas = 3 if "JPY" in par else 5
+
+    direcao = None
+    prob_dir = 0.0
+    prob_tim = 0.0
+
+    if p_alta >= LIMIAR_DIRECAO and p_timing_compra >= LIMIAR_TIMING:
+        direcao = "COMPRA"
+        prob_dir, prob_tim = p_alta, p_timing_compra
+        zona_min, zona_max = preco - 0.30 * atr, preco + 0.05 * atr
+        sl = preco - 1.20 * atr
+        tp = preco + 1.80 * atr
+    elif p_baixa >= LIMIAR_DIRECAO and p_timing_venda >= LIMIAR_TIMING:
+        direcao = "VENDA"
+        prob_dir, prob_tim = p_baixa, p_timing_venda
+        zona_min, zona_max = preco - 0.05 * atr, preco + 0.30 * atr
+        sl = preco + 1.20 * atr
+        tp = preco - 1.80 * atr
+
+    if not direcao:
+        print(f"{par}: sem janela (Alta={p_alta:.1%}, T_C={p_timing_compra:.1%}, T_V={p_timing_venda:.1%})")
+        return None
+
+    brt = timezone(timedelta(hours=-3))
+    agora = datetime.now(brt)
+    fim_janela = agora + timedelta(minutes=5 * JANELA_CANDLES)
+
+    return (
+        f"JANELA DE {direcao} | {par} (M5)\n"
+        f"Prob. direção: {prob_dir:.1%} | Prob. timing: {prob_tim:.1%}\n"
+        f"Faixa ideal de entrada: {zona_min:.{casas}f} a {zona_max:.{casas}f}\n"
+        f"Validade da janela: {agora:%H:%M} até {fim_janela:%H:%M} (BRT)\n"
+        f"Stop Loss sugerido: {sl:.{casas}f}\n"
+        f"Take Profit sugerido: {tp:.{casas}f}"
+    )
+
+
+def enviar_telegram(texto: str) -> None:
+    url = f"https://telegram.org{TELEGRAM_TOKEN}/sendMessage"
+    resp = requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": texto}, timeout=15)
+    resp.raise_for_status()
+
+
+def dentro_sessao_londres() -> bool:
+    agora_londres = datetime.now(ZoneInfo("Europe/London"))
+    if agora_londres.weekday() >= 5:
+        return False
+    minutos = agora_londres.hour * 60 + agora_londres.minute
+    return (8 * 60) <= minutos < (16 * 60 + 30)
+
+
+def main() -> None:
+    if not dentro_sessao_londres():
+        agora_londres = datetime.now(ZoneInfo("Europe/London"))
+        print(f"Fora da sessão de Londres ({agora_londres:%d/%m %H:%M %Z}). Nenhuma chamada feita.")
+        return
+
+    for i, par in enumerate(PARES):
+        try:
+            mensagem = avaliar_par(par)
+            if mensagem:
+                enviar_telegram(mensagem)
+        except Exception as erro:
+            print(f"Falha em {par}: {erro}")
+        if i < len(PARES) - 1:
+            time.sleep(PAUSA_API_SEGUNDOS)
