@@ -2,12 +2,16 @@ name: Emissor Forex ML
 
 on:
   schedule:
-    - cron: "*/5 7-16 * * 1-5"
+    - cron: "2,7,12,17,22,27,32,37,42,47,52,57 7-16 * * 1-5"
   workflow_dispatch:
 
 permissions:
   actions: read
   contents: read
+
+concurrency:
+  group: emissor-forex-ml
+  cancel-in-progress: false
 
 jobs:
   rodar:
