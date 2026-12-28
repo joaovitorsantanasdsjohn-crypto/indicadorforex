@@ -33,7 +33,7 @@ PAUSA_API_SEGUNDOS = 8.5  # Respeita o limite gratuito por minuto da Twelve Data
 
 
 def buscar_candles(par: str) -> pd.DataFrame:
-    url = "https://" + "api." + "twelvedata.com"
+    url = "https://" + "api." + "twelvedata.com" + "/time_series"
     params = {
         "symbol": par,
         "interval": INTERVALO,
