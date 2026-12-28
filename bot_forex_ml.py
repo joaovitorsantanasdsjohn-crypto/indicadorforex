@@ -1,10 +1,10 @@
 import os
 import time
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 import requests
-from zoneinfo import ZoneInfo
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -20,15 +20,20 @@ PARES = ["EUR/USD", "GBP/USD", "AUD/USD", "USD/JPY", "EUR/JPY"]
 INTERVALO = "5min"
 CANDLES_HISTORICO = 500
 
-HORIZONTE_DIRECAO = 6     # Avalia direção em 6 candles (30 min no M5)
+MULTIPLICADOR = 100       # Alavancagem / multiplicador da Olymptrade (100x)
+SL_MINIMO_PIPS = 10.0     # Folga acima da distância mínima de Stop Loss da Olymptrade
+MULT_ATR_SL = 2.20        # Stop Loss dinâmico = máx(2.20 * ATR, 10 pips)
+RAZAO_RR = 2.0            # Risco/Retorno 1:2 (Take Profit = 2x o Stop Loss)
+
+HORIZONTE_DIRECAO = 18    # Avalia movimento maior: 18 candles M5 (1h30)
 JANELA_CANDLES = 2        # Validade da janela de entrada: 2 candles (10 min)
 LIMIAR_DIRECAO = 0.58     # Probabilidade mínima de direção (58%)
-LIMIAR_TIMING = 0.56      # Probabilidade mínima de bom ponto de entrada (56%)
+LIMIAR_TIMING = 0.56      # Probabilidade mínima de timing (56%)
 PAUSA_API_SEGUNDOS = 8.5  # Respeita o limite gratuito por minuto da Twelve Data
 
 
 def buscar_candles(par: str) -> pd.DataFrame:
-    url = "https://api.twelvedata.com/time_series"
+    url = "https://" + "api." + "twelvedata.com"
     params = {
         "symbol": par,
         "interval": INTERVALO,
@@ -126,24 +131,23 @@ def avaliar_par(par: str) -> str | None:
     df_bruto = buscar_candles(par)
     d, features = calcular_features(df_bruto)
 
-    # Alvo 1: direção nos próximos HORIZONTE_DIRECAO candles
+    # Alvo 1: direção em onda maior (HORIZONTE_DIRECAO = 18 candles = 1h30)
     retorno_futuro = d["close"].shift(-HORIZONTE_DIRECAO) - d["close"]
-    d["alvo_alta"] = (retorno_futuro > 0.15 * d["atr"]).astype(int)
+    d["alvo_alta"] = (retorno_futuro > 0.35 * d["atr"]).astype(int)
 
-    # Alvo 2 (timing): existe janela de entrada melhor nos próximos 2 candles
-    # seguida de deslocamento a favor maior que o recuo contra?
+    # Alvo 2 (timing): recuo controlado nas próximas 2 velas seguido de expansão maior
     min_janela = pd.concat([d["low"].shift(-1), d["low"].shift(-2)], axis=1).min(axis=1)
     max_janela = pd.concat([d["high"].shift(-1), d["high"].shift(-2)], axis=1).max(axis=1)
     max_futuro = d["high"].iloc[::-1].rolling(HORIZONTE_DIRECAO).max().iloc[::-1].shift(-1)
     min_futuro = d["low"].iloc[::-1].rolling(HORIZONTE_DIRECAO).min().iloc[::-1].shift(-1)
 
     d["timing_compra"] = (
-        (min_janela >= d["close"] - 0.65 * d["atr"])
-        & (max_futuro >= d["close"] + 1.10 * d["atr"])
+        (min_janela >= d["close"] - 1.00 * d["atr"])
+        & (max_futuro >= d["close"] + 2.00 * d["atr"])
     ).astype(int)
     d["timing_venda"] = (
-        (max_janela <= d["close"] + 0.65 * d["atr"])
-        & (min_futuro <= d["close"] - 1.10 * d["atr"])
+        (max_janela <= d["close"] + 1.00 * d["atr"])
+        & (min_futuro <= d["close"] - 2.00 * d["atr"])
     ).astype(int)
 
     treino = d.iloc[:-HORIZONTE_DIRECAO].dropna(subset=features).copy()
@@ -166,7 +170,12 @@ def avaliar_par(par: str) -> str | None:
 
     preco = float(atual["close"].iloc[0])
     atr = float(atual["atr"].iloc[0])
+    pip = 0.01 if "JPY" in par else 0.0001
     casas = 3 if "JPY" in par else 5
+
+    # Distância de Stop Loss respeitando piso mínimo (Olymptrade) e alvo 1:2
+    dist_sl = max(MULT_ATR_SL * atr, SL_MINIMO_PIPS * pip)
+    dist_tp = dist_sl * RAZAO_RR
 
     direcao = None
     prob_dir = 0.0
@@ -175,15 +184,15 @@ def avaliar_par(par: str) -> str | None:
     if p_alta >= LIMIAR_DIRECAO and p_timing_compra >= LIMIAR_TIMING:
         direcao = "COMPRA"
         prob_dir, prob_tim = p_alta, p_timing_compra
-        zona_min, zona_max = preco - 0.30 * atr, preco + 0.05 * atr
-        sl = preco - 1.20 * atr
-        tp = preco + 1.80 * atr
+        zona_min, zona_max = preco - 0.35 * atr, preco + 0.05 * atr
+        sl = preco - dist_sl
+        tp = preco + dist_tp
     elif p_baixa >= LIMIAR_DIRECAO and p_timing_venda >= LIMIAR_TIMING:
         direcao = "VENDA"
         prob_dir, prob_tim = p_baixa, p_timing_venda
-        zona_min, zona_max = preco - 0.05 * atr, preco + 0.30 * atr
-        sl = preco + 1.20 * atr
-        tp = preco - 1.80 * atr
+        zona_min, zona_max = preco - 0.05 * atr, preco + 0.35 * atr
+        sl = preco + dist_sl
+        tp = preco - dist_tp
 
     if not direcao:
         print(f"{par}: sem janela (Alta={p_alta:.1%}, T_C={p_timing_compra:.1%}, T_V={p_timing_venda:.1%})")
@@ -193,24 +202,25 @@ def avaliar_par(par: str) -> str | None:
     agora = datetime.now(brt)
     fim_janela = agora + timedelta(minutes=5 * JANELA_CANDLES)
 
-    pip = 0.01 if "JPY" in par else 0.0001
-    sl_pips = abs(preco - sl) / pip
-    tp_pips = abs(tp - preco) / pip
+    sl_pips = dist_sl / pip
+    tp_pips = dist_tp / pip
+    risco_pct_mult = (dist_sl / preco) * 100.0 * MULTIPLICADOR
+    alvo_pct_mult = (dist_tp / preco) * 100.0 * MULTIPLICADOR
     icone = "🟢" if direcao == "COMPRA" else "🔴"
 
     return (
-        f"{icone} JANELA DE {direcao} | {par} (M5)\n"
+        f"{icone} JANELA DE {direcao} | {par} (M5 • {MULTIPLICADOR}x)\n"
         f"📊 Direção: {prob_dir:.1%} | Timing: {prob_tim:.1%}\n"
         f"💲 Preço atual: {preco:.{casas}f}\n"
         f"🎯 Faixa ideal: {zona_min:.{casas}f} a {zona_max:.{casas}f}\n"
         f"⏱️ Validade: {agora:%H:%M} até {fim_janela:%H:%M} (BRT)\n"
-        f"🛑 Stop Loss: {sl:.{casas}f} ({sl_pips:.1f} pips)\n"
-        f"✅ Take Profit: {tp:.{casas}f} ({tp_pips:.1f} pips)"
+        f"🛑 Stop Loss: {sl:.{casas}f} ({sl_pips:.1f} pips | -{risco_pct_mult:.1f}% em {MULTIPLICADOR}x)\n"
+        f"✅ Take Profit: {tp:.{casas}f} ({tp_pips:.1f} pips | +{alvo_pct_mult:.1f}% em {MULTIPLICADOR}x)"
     )
 
 
 def enviar_telegram(texto: str) -> None:
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+    url = "https://" + "api." + f"telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     resp = requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": texto}, timeout=15)
     resp.raise_for_status()
 
