@@ -202,22 +202,23 @@ def avaliar_par(par: str) -> str | None:
     agora = datetime.now(brt)
     fim_janela = agora + timedelta(minutes=5 * JANELA_CANDLES)
 
+    entrada_ref = zona_min if direcao == "COMPRA" else zona_max
+    sl = entrada_ref - dist_sl if direcao == "COMPRA" else entrada_ref + dist_sl
+    tp = entrada_ref + dist_tp if direcao == "COMPRA" else entrada_ref - dist_tp
     sl_pips = dist_sl / pip
     tp_pips = dist_tp / pip
-    risco_pct_mult = (dist_sl / preco) * 100.0 * MULTIPLICADOR
-    alvo_pct_mult = (dist_tp / preco) * 100.0 * MULTIPLICADOR
+    risco_pct_mult = (dist_sl / entrada_ref) * 100.0 * MULTIPLICADOR
+    alvo_pct_mult = (dist_tp / entrada_ref) * 100.0 * MULTIPLICADOR
     icone = "🟢" if direcao == "COMPRA" else "🔴"
 
     return (
         f"{icone} JANELA DE {direcao} | {par} (M5 • {MULTIPLICADOR}x)\n"
         f"📊 Direção: {prob_dir:.1%} | Timing: {prob_tim:.1%}\n"
-        f"💲 Preço atual: {preco:.{casas}f}\n"
-        f"🎯 Faixa ideal: {zona_min:.{casas}f} a {zona_max:.{casas}f}\n"
+        f"🎯 Entrada pendente: {entrada_ref:.{casas}f} (faixa {zona_min:.{casas}f} a {zona_max:.{casas}f})\n"
         f"⏱️ Validade: {agora:%H:%M} até {fim_janela:%H:%M} (BRT)\n"
-        f"🛑 Stop Loss: {sl:.{casas}f} ({sl_pips:.1f} pips | -{risco_pct_mult:.1f}% em {MULTIPLICADOR}x)\n"
-        f"✅ Take Profit: {tp:.{casas}f} ({tp_pips:.1f} pips | +{alvo_pct_mult:.1f}% em {MULTIPLICADOR}x)"
+        f"🛑 Stop Loss: -{risco_pct_mult:.1f}% em {MULTIPLICADOR}x ({sl_pips:.1f} pips | {sl:.{casas}f})\n"
+        f"✅ Take Profit: +{alvo_pct_mult:.1f}% em {MULTIPLICADOR}x ({tp_pips:.1f} pips | {tp:.{casas}f})"
     )
-
 
 def enviar_telegram(texto: str) -> None:
     url = "https://" + "api." + f"telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
