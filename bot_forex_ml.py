@@ -190,7 +190,7 @@ def avaliar_par(par: str) -> str | None:
         if np.isnan(a) or a <= 0:
             continue
         c = closes[i]
-        sl_d = max(MULT_ATR_SL * a, SL_MINIMO_PIPS * pip_val)
+        sl_d = 1.00 * a
         tp_d = sl_d * RAZAO_RR
         for k in range(i + 1, i + 1 + HORIZONTE_DIRECAO):
             if lows[k] <= c - sl_d:
@@ -215,18 +215,18 @@ def avaliar_par(par: str) -> str | None:
     X_treino = treino[features]
     X_atual = atual[features]
 
-    mod_dir = criar_modelo().fit(X_treino, treino["alvo_alta"])
-    p_alta = float(mod_dir.predict_proba(X_atual)[0][1])
+    def _prob(col: str) -> float:
+        y = treino[col]
+        if y.nunique() < 2:
+            return float(y.iloc[0])
+        m = criar_modelo().fit(X_treino, y)
+        return float(m.predict_proba(X_atual)[0][1])
+
+    p_alta = _prob("alvo_alta")
     p_baixa = 1.0 - p_alta
-
-    mod_t_compra = criar_modelo().fit(X_treino, treino["timing_compra"])
-    p_timing_compra = float(mod_t_compra.predict_proba(X_atual)[0][1])
-
-    mod_t_venda = criar_modelo().fit(X_treino, treino["timing_venda"])
-    p_timing_venda = float(mod_t_venda.predict_proba(X_atual)[0][1])
-
-    mod_regime = criar_modelo().fit(X_treino, treino["alvo_ativo"])
-    p_ativo = float(mod_regime.predict_proba(X_atual)[0][1])
+    p_timing_compra = _prob("timing_compra")
+    p_timing_venda = _prob("timing_venda")
+    p_ativo = _prob("alvo_ativo")
 
     preco = float(atual["close"].iloc[0])
     atr = float(atual["atr"].iloc[0])
