@@ -19,6 +19,8 @@ TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 PARES = ["EUR/USD", "GBP/USD", "AUD/USD", "USD/JPY", "EUR/JPY"]
 INTERVALO = "5min"
 CANDLES_HISTORICO = 500
+MAX_VELAS_CSV = 3000
+PASTA_DADOS = "dados"
 
 MULTIPLICADOR = 100       # Alavancagem / multiplicador da Olymptrade (100x)
 SL_MINIMO_PIPS = 10.0     # Folga acima da distância mínima de Stop Loss da Olymptrade
@@ -53,6 +55,14 @@ def buscar_candles(par: str) -> pd.DataFrame:
     for col in ["open", "high", "low", "close"]:
         df[col] = df[col].astype(float)
     df["datetime"] = pd.to_datetime(df["datetime"], utc=True)
+    os.makedirs(PASTA_DADOS, exist_ok=True)
+    arq = os.path.join(PASTA_DADOS, f"{par.replace('/', '_')}.csv")
+    if os.path.exists(arq):
+        antigo = pd.read_csv(arq)
+        antigo["datetime"] = pd.to_datetime(antigo["datetime"], utc=True)
+        df = pd.concat([antigo, df], ignore_index=True)
+    df = df.drop_duplicates(subset=["datetime"], keep="last").sort_values("datetime").tail(MAX_VELAS_CSV).reset_index(drop=True)
+    df.to_csv(arq, index=False)
     return df
 
 
