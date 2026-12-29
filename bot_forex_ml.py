@@ -29,7 +29,8 @@ MULT_ATR_SL = 2.20        # Stop Loss dinâmico = máx(2.20 * ATR, 10 pips)
 RAZAO_RR = 2.0            # Risco/Retorno 1:2 (Take Profit = 2x o Stop Loss)
 
 HORIZONTE_DIRECAO = 18    # Avalia movimento maior: 18 candles M5 (1h30)
-JANELA_CANDLES = 2        # Validade da janela de entrada: 2 candles (10 min)
+JANELA_CANDLES = 2
+COOLDOWN_MINUTOS = 30     # Evita alertas repetidos no mesmo par/timeframe por 30 min        # Validade da janela de entrada: 2 candles (10 min)
 LIMIAR_DIRECAO = 0.58     # Probabilidade mínima de direção (58%)
 LIMIAR_TIMING = 0.66      # Timing mais rigido (aprendido pelo ML)
 LIMIAR_REGIME = 0.56      # Probabilidade mínima aprendida pelo ML de mercado ativo (não lateral)      # Probabilidade mínima de timing (56%)
@@ -304,7 +305,22 @@ def main() -> None:
         try:
             mensagem = avaliar_par(par, tf)
             if mensagem:
-                enviar_telegram(mensagem)
+                chave_cd = f"{par.replace('/', '_')}_{tf}"
+                arq_cd = os.path.join(PASTA_DADOS, f"cooldown_{chave_cd}.txt")
+                agora_ts = time.time()
+                os.makedirs(PASTA_DADOS, exist_ok=True)
+                pode_enviar = True
+                if os.path.exists(arq_cd):
+                    try:
+                        ultimo_ts = float(open(arq_cd, encoding="utf-8").read().strip())
+                        if (agora_ts - ultimo_ts) < COOLDOWN_MINUTOS * 60:
+                            pode_enviar = False
+                            print(f"{par} [{tf}]: em cooldown de {COOLDOWN_MINUTOS} min, alerta repetido ignorado.")
+                    except ValueError:
+                        pass
+                if pode_enviar:
+                    enviar_telegram(mensagem)
+                    open(arq_cd, "w", encoding="utf-8").write(str(agora_ts))
         except Exception as erro:
             print(f"Falha em {par} [{tf}]: {erro}")
         if i < len(tarefas) - 1:

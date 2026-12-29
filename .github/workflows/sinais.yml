@@ -30,9 +30,9 @@ jobs:
 
       - name: Salvar historico CSV
         run: |
-          if [ -d dados ] && [ -n "$(ls -A dados/*.csv 2>/dev/null)" ]; then
+          if [ -d dados ] && [ -n "$(ls -A dados/*.csv dados/cooldown_*.txt 2>/dev/null)" ]; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add dados/*.csv
+            git add dados/*.csv dados/cooldown_*.txt
             git diff --cached --quiet || (git commit -m "Atualiza historico CSV (max 3000 velas)" && git pull --rebase && git push)
           fi
