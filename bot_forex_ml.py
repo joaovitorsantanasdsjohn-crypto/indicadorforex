@@ -33,7 +33,7 @@ JANELA_CANDLES = 2
 COOLDOWN_MINUTOS = 30     # Evita alertas repetidos no mesmo par/timeframe por 30 min        # Validade da janela de entrada: 2 candles (10 min)
 LIMIAR_DIRECAO = 0.58     # Probabilidade mínima de direção (58%)
 LIMIAR_TIMING = 0.66      # Timing mais rigido (aprendido pelo ML)
-LIMIAR_REGIME = 0.56      # Probabilidade mínima aprendida pelo ML de mercado ativo (não lateral)      # Probabilidade mínima de timing (56%)
+LIMIAR_REGIME = 0.65      # Probabilidade mínima aprendida pelo ML de mercado ativo (não lateral)      # Probabilidade mínima de timing (56%)
 PAUSA_API_SEGUNDOS = 8.5  # Respeita o limite gratuito por minuto da Twelve Data
 
 
