@@ -28,7 +28,8 @@ RAZAO_RR = 2.0            # Risco/Retorno 1:2 (Take Profit = 2x o Stop Loss)
 HORIZONTE_DIRECAO = 18    # Avalia movimento maior: 18 candles M5 (1h30)
 JANELA_CANDLES = 2        # Validade da janela de entrada: 2 candles (10 min)
 LIMIAR_DIRECAO = 0.58     # Probabilidade mínima de direção (58%)
-LIMIAR_TIMING = 0.56      # Probabilidade mínima de timing (56%)
+LIMIAR_TIMING = 0.56
+LIMIAR_REGIME = 0.56      # Probabilidade mínima aprendida pelo ML de mercado ativo (não lateral)      # Probabilidade mínima de timing (56%)
 PAUSA_API_SEGUNDOS = 8.5  # Respeita o limite gratuito por minuto da Twelve Data
 
 
@@ -111,11 +112,19 @@ def calcular_features(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
     d["hora_cos"] = np.cos(2 * np.pi * hora / 24.0)
     d["recuo_3"] = close.pct_change(3)
 
+    # Features de compressão e lateralização (usadas apenas pelo ML, sem bloqueio fixo)
+    caminho_12 = close.diff().abs().rolling(12).sum().replace(0, np.nan)
+    d["er_12"] = (close - close.shift(12)).abs() / caminho_12
+    d["atr_rel"] = d["atr"] / d["atr"].rolling(72).mean().replace(0, np.nan)
+    d["bb_squeeze"] = d["bb_largura"] / d["bb_largura"].rolling(72).mean().replace(0, np.nan)
+    d["range_12_atr"] = (high.rolling(12).max() - low.rolling(12).min()) / d["atr"].replace(0, np.nan)
+
     colunas_features = [
         "dist_ema_9", "dist_ema_21", "dist_ema_50", "dist_ema_200",
         "incl_ema_9", "incl_ema_21", "spread_9_21", "spread_50_200",
         "bb_pos", "bb_largura", "rsi_14", "adx_14", "di_diff",
         "atr_pct", "hora_sin", "hora_cos", "recuo_3",
+        "er_12", "atr_rel", "bb_squeeze", "range_12_atr",
     ]
     return d, colunas_features
 
@@ -134,6 +143,9 @@ def avaliar_par(par: str) -> str | None:
     # Alvo 1: direção em onda maior (HORIZONTE_DIRECAO = 18 candles = 1h30)
     retorno_futuro = d["close"].shift(-HORIZONTE_DIRECAO) - d["close"]
     d["alvo_alta"] = (retorno_futuro > 0.35 * d["atr"]).astype(int)
+    max_amp = d["high"].iloc[::-1].rolling(HORIZONTE_DIRECAO).max().iloc[::-1].shift(-1)
+    min_amp = d["low"].iloc[::-1].rolling(HORIZONTE_DIRECAO).min().iloc[::-1].shift(-1)
+    d["alvo_ativo"] = ((max_amp - min_amp) >= 2.20 * d["atr"]).astype(int)
 
     # Alvo 2 (timing): recuo controlado nas próximas 2 velas seguido de expansão maior
     min_janela = pd.concat([d["low"].shift(-1), d["low"].shift(-2)], axis=1).min(axis=1)
@@ -168,6 +180,9 @@ def avaliar_par(par: str) -> str | None:
     mod_t_venda = criar_modelo().fit(X_treino, treino["timing_venda"])
     p_timing_venda = float(mod_t_venda.predict_proba(X_atual)[0][1])
 
+    mod_regime = criar_modelo().fit(X_treino, treino["alvo_ativo"])
+    p_ativo = float(mod_regime.predict_proba(X_atual)[0][1])
+
     preco = float(atual["close"].iloc[0])
     atr = float(atual["atr"].iloc[0])
     pip = 0.01 if "JPY" in par else 0.0001
@@ -180,6 +195,10 @@ def avaliar_par(par: str) -> str | None:
     direcao = None
     prob_dir = 0.0
     prob_tim = 0.0
+
+    if p_ativo < LIMIAR_REGIME:
+        print(f"{par}: ML classificou mercado morto/lateral (P_ativo={p_ativo:.1%})")
+        return None
 
     if p_alta >= LIMIAR_DIRECAO and p_timing_compra >= LIMIAR_TIMING:
         direcao = "COMPRA"
@@ -213,7 +232,7 @@ def avaliar_par(par: str) -> str | None:
 
     return (
         f"{icone} JANELA DE {direcao} | {par} (M5 • {MULTIPLICADOR}x)\n"
-        f"📊 Direção: {prob_dir:.1%} | Timing: {prob_tim:.1%}\n"
+        f"📊 Direção: {prob_dir:.1%} | Timing: {prob_tim:.1%} | Ativo: {p_ativo:.1%}\n"
         f"🎯 Entrada pendente: {entrada_ref:.{casas}f} (faixa {zona_min:.{casas}f} a {zona_max:.{casas}f})\n"
         f"⏱️ Validade: {agora:%H:%M} até {fim_janela:%H:%M} (BRT)\n"
         f"🛑 Stop Loss: -{risco_pct_mult:.1f}% em {MULTIPLICADOR}x ({sl_pips:.1f} pips | {sl:.{casas}f})\n"
