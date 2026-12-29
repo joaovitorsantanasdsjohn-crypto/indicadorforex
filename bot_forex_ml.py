@@ -293,17 +293,16 @@ def enviar_telegram(texto: str) -> None:
 
 
 def dentro_sessao_londres() -> bool:
-    agora_londres = datetime.now(ZoneInfo("Europe/London"))
-    if agora_londres.weekday() >= 5:
+    agora_brt = datetime.now(timezone(timedelta(hours=-3)))
+    if agora_brt.weekday() >= 5:
         return False
-    minutos = agora_londres.hour * 60 + agora_londres.minute
-    return (8 * 60) <= minutos < (16 * 60 + 30)
-
+    minutos = agora_brt.hour * 60 + agora_brt.minute
+    return (7 * 60) <= minutos < (12 * 60)
 
 def main() -> None:
     if not dentro_sessao_londres():
-        agora_londres = datetime.now(ZoneInfo("Europe/London"))
-        print(f"Fora da sessão de Londres ({agora_londres:%d/%m %H:%M %Z}). Nenhuma chamada feita.")
+        agora_brt = datetime.now(timezone(timedelta(hours=-3)))
+        print(f"Fora da janela 07:00-12:00 BRT ({agora_brt:%d/%m %H:%M}). Nenhuma chamada feita.")
         return
 
     for i, par in enumerate(PARES):
