@@ -23,7 +23,8 @@ MAX_VELAS_CSV = 3000
 PASTA_DADOS = "dados"
 
 MULTIPLICADOR = 100       # Alavancagem / multiplicador da Olymptrade (100x)
-SL_MINIMO_PIPS = 10.0     # Folga acima da distância mínima de Stop Loss da Olymptrade
+SL_MINIMO_PIPS = 10.0
+SL_MINIMO_PCT_100X = 9.0  # Piso de -9% em 100x (folga acima do minimo de -8% da Olymptrade)     # Folga acima da distância mínima de Stop Loss da Olymptrade
 MULT_ATR_SL = 2.20        # Stop Loss dinâmico = máx(2.20 * ATR, 10 pips)
 RAZAO_RR = 2.0            # Risco/Retorno 1:2 (Take Profit = 2x o Stop Loss)
 
@@ -199,7 +200,8 @@ def avaliar_par(par: str, intervalo: str) -> str | None:
     casas = 3 if "JPY" in par else 5
 
     # Distância de Stop Loss respeitando piso mínimo (Olymptrade) e alvo 1:2
-    dist_sl = max(MULT_ATR_SL * atr, SL_MINIMO_PIPS * pip)
+    dist_sl_pct = preco * (SL_MINIMO_PCT_100X / (100.0 * MULTIPLICADOR))
+    dist_sl = max(MULT_ATR_SL * atr, SL_MINIMO_PIPS * pip, dist_sl_pct)
     dist_tp = dist_sl * RAZAO_RR
 
     direcao = None
