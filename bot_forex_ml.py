@@ -17,7 +17,7 @@ TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 
 PARES = ["EUR/USD", "GBP/USD", "AUD/USD", "USD/JPY", "EUR/JPY"]
-INTERVALO = "5min"
+TIMEFRAMES = ["5min", "1h"]
 CANDLES_HISTORICO = 500
 MAX_VELAS_CSV = 3000
 PASTA_DADOS = "dados"
@@ -30,16 +30,16 @@ RAZAO_RR = 2.0            # Risco/Retorno 1:2 (Take Profit = 2x o Stop Loss)
 HORIZONTE_DIRECAO = 18    # Avalia movimento maior: 18 candles M5 (1h30)
 JANELA_CANDLES = 2        # Validade da janela de entrada: 2 candles (10 min)
 LIMIAR_DIRECAO = 0.58     # Probabilidade mínima de direção (58%)
-LIMIAR_TIMING = 0.56
+LIMIAR_TIMING = 0.66      # Timing mais rigido (aprendido pelo ML)
 LIMIAR_REGIME = 0.56      # Probabilidade mínima aprendida pelo ML de mercado ativo (não lateral)      # Probabilidade mínima de timing (56%)
 PAUSA_API_SEGUNDOS = 8.5  # Respeita o limite gratuito por minuto da Twelve Data
 
 
-def buscar_candles(par: str) -> pd.DataFrame:
+def buscar_candles(par: str, intervalo: str) -> pd.DataFrame:
     url = "https://" + "api." + "twelvedata.com" + "/time_series"
     params = {
         "symbol": par,
-        "interval": INTERVALO,
+        "interval": intervalo,
         "outputsize": CANDLES_HISTORICO,
         "apikey": TWELVE_API_KEY,
         "format": "JSON",
@@ -56,7 +56,7 @@ def buscar_candles(par: str) -> pd.DataFrame:
         df[col] = df[col].astype(float)
     df["datetime"] = pd.to_datetime(df["datetime"], utc=True)
     os.makedirs(PASTA_DADOS, exist_ok=True)
-    arq = os.path.join(PASTA_DADOS, f"{par.replace('/', '_')}.csv")
+    arq = os.path.join(PASTA_DADOS, f"{par.replace('/', '_')}_{intervalo}.csv")
     if os.path.exists(arq):
         antigo = pd.read_csv(arq)
         antigo["datetime"] = pd.to_datetime(antigo["datetime"], utc=True)
@@ -146,8 +146,8 @@ def criar_modelo() -> object:
     )
 
 
-def avaliar_par(par: str) -> str | None:
-    df_bruto = buscar_candles(par)
+def avaliar_par(par: str, intervalo: str) -> str | None:
+    df_bruto = buscar_candles(par, intervalo)
     d, features = calcular_features(df_bruto)
 
     # Alvo 1: direção em onda maior (HORIZONTE_DIRECAO = 18 candles = 1h30)
@@ -164,11 +164,11 @@ def avaliar_par(par: str) -> str | None:
     min_futuro = d["low"].iloc[::-1].rolling(HORIZONTE_DIRECAO).min().iloc[::-1].shift(-1)
 
     d["timing_compra"] = (
-        (min_janela >= d["close"] - 1.00 * d["atr"])
+        (min_janela >= d["close"] - 0.55 * d["atr"])
         & (max_futuro >= d["close"] + 2.00 * d["atr"])
     ).astype(int)
     d["timing_venda"] = (
-        (max_janela <= d["close"] + 1.00 * d["atr"])
+        (max_janela <= d["close"] + 0.55 * d["atr"])
         & (min_futuro <= d["close"] - 2.00 * d["atr"])
     ).astype(int)
 
@@ -207,7 +207,7 @@ def avaliar_par(par: str) -> str | None:
     prob_tim = 0.0
 
     if p_ativo < LIMIAR_REGIME:
-        print(f"{par}: ML classificou mercado morto/lateral (P_ativo={p_ativo:.1%})")
+        print(f"{par} [{intervalo}]: ML classificou mercado morto/lateral (P_ativo={p_ativo:.1%})")
         return None
 
     if p_alta >= LIMIAR_DIRECAO and p_timing_compra >= LIMIAR_TIMING:
@@ -224,12 +224,14 @@ def avaliar_par(par: str) -> str | None:
         tp = preco - dist_tp
 
     if not direcao:
-        print(f"{par}: sem janela (Alta={p_alta:.1%}, T_C={p_timing_compra:.1%}, T_V={p_timing_venda:.1%})")
+        print(f"{par} [{intervalo}]: sem janela (Alta={p_alta:.1%}, T_C={p_timing_compra:.1%}, T_V={p_timing_venda:.1%})")
         return None
 
     brt = timezone(timedelta(hours=-3))
     agora = datetime.now(brt)
-    fim_janela = agora + timedelta(minutes=5 * JANELA_CANDLES)
+    passo_min = 60 if intervalo == '1h' else 5
+    tf_label = 'H1' if intervalo == '1h' else 'M5'
+    fim_janela = agora + timedelta(minutes=passo_min * JANELA_CANDLES)
 
     entrada_ref = zona_min if direcao == "COMPRA" else zona_max
     sl = entrada_ref - dist_sl if direcao == "COMPRA" else entrada_ref + dist_sl
@@ -241,7 +243,7 @@ def avaliar_par(par: str) -> str | None:
     icone = "🟢" if direcao == "COMPRA" else "🔴"
 
     return (
-        f"{icone} JANELA DE {direcao} | {par} (M5 • {MULTIPLICADOR}x)\n"
+        f"{icone} JANELA DE {direcao} | {par} ({tf_label} • {MULTIPLICADOR}x)\n"
         f"📊 Direção: {prob_dir:.1%} | Timing: {prob_tim:.1%} | Ativo: {p_ativo:.1%}\n"
         f"🎯 Entrada pendente: {entrada_ref:.{casas}f} (faixa {zona_min:.{casas}f} a {zona_max:.{casas}f})\n"
         f"⏱️ Validade: {agora:%H:%M} até {fim_janela:%H:%M} (BRT)\n"
@@ -269,14 +271,19 @@ def main() -> None:
         print(f"Fora da sessão de Londres ({agora_londres:%d/%m %H:%M %Z}). Nenhuma chamada feita.")
         return
 
-    for i, par in enumerate(PARES):
+    agora_londres = datetime.now(ZoneInfo("Europe/London"))
+    tfs_ativos = ["5min"]
+    if agora_londres.minute < 15:
+        tfs_ativos.append("1h")
+    tarefas = [(par, tf) for tf in tfs_ativos for par in PARES]
+    for i, (par, tf) in enumerate(tarefas):
         try:
-            mensagem = avaliar_par(par)
+            mensagem = avaliar_par(par, tf)
             if mensagem:
                 enviar_telegram(mensagem)
         except Exception as erro:
-            print(f"Falha em {par}: {erro}")
-        if i < len(PARES) - 1:
+            print(f"Falha em {par} [{tf}]: {erro}")
+        if i < len(tarefas) - 1:
             time.sleep(PAUSA_API_SEGUNDOS)
 
 
