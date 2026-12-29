@@ -143,7 +143,7 @@ def calcular_features(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
 def criar_modelo() -> object:
     return make_pipeline(
         StandardScaler(),
-        LogisticRegression(C=0.5, max_iter=500, class_weight="balanced"),
+        LogisticRegression(C=0.15, max_iter=500, class_weight="balanced"),
     )
 
 
@@ -164,14 +164,36 @@ def avaliar_par(par: str, intervalo: str) -> str | None:
     max_futuro = d["high"].iloc[::-1].rolling(HORIZONTE_DIRECAO).max().iloc[::-1].shift(-1)
     min_futuro = d["low"].iloc[::-1].rolling(HORIZONTE_DIRECAO).min().iloc[::-1].shift(-1)
 
-    d["timing_compra"] = (
-        (min_janela >= d["close"] - 0.55 * d["atr"])
-        & (max_futuro >= d["close"] + 2.00 * d["atr"])
-    ).astype(int)
-    d["timing_venda"] = (
-        (max_janela <= d["close"] + 0.55 * d["atr"])
-        & (min_futuro <= d["close"] - 2.00 * d["atr"])
-    ).astype(int)
+    pip_val = 0.01 if "JPY" in par else 0.0001
+    # triple_barrier: so marca 1 quando TP (1:2) e atingido ANTES do SL no horizonte
+    n = len(d)
+    tc = np.zeros(n, dtype=int)
+    tv = np.zeros(n, dtype=int)
+    closes = d["close"].to_numpy()
+    highs = d["high"].to_numpy()
+    lows = d["low"].to_numpy()
+    atrs = d["atr"].to_numpy()
+    for i in range(n - HORIZONTE_DIRECAO):
+        a = atrs[i]
+        if np.isnan(a) or a <= 0:
+            continue
+        c = closes[i]
+        sl_d = max(MULT_ATR_SL * a, SL_MINIMO_PIPS * pip_val)
+        tp_d = sl_d * RAZAO_RR
+        for k in range(i + 1, i + 1 + HORIZONTE_DIRECAO):
+            if lows[k] <= c - sl_d:
+                break
+            if highs[k] >= c + tp_d:
+                tc[i] = 1
+                break
+        for k in range(i + 1, i + 1 + HORIZONTE_DIRECAO):
+            if highs[k] >= c + sl_d:
+                break
+            if lows[k] <= c - tp_d:
+                tv[i] = 1
+                break
+    d["timing_compra"] = tc
+    d["timing_venda"] = tv
 
     treino = d.iloc[:-HORIZONTE_DIRECAO].dropna(subset=features).copy()
     atual = d.iloc[[-1]].dropna(subset=features)
