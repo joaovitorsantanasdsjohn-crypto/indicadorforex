@@ -148,9 +148,20 @@ def criar_modelo() -> object:
     )
 
 
-def avaliar_par(par: str, intervalo: str) -> str | None:
-    df_bruto = buscar_candles(par, intervalo)
-    d, features = calcular_features(df_bruto)
+def avaliar_par(par: str) -> str | None:
+    df_m5 = buscar_candles(par, "5min")
+    df_h1 = buscar_candles(par, "1h")
+    d, features_m5 = calcular_features(df_m5)
+    d_h1, features_h1 = calcular_features(df_h1)
+    mapa_h1 = {col: f"h1_{col}" for col in features_h1}
+    d_h1_sel = d_h1[["datetime"] + features_h1].rename(columns=mapa_h1).sort_values("datetime")
+    d = pd.merge_asof(
+        d.sort_values("datetime"),
+        d_h1_sel,
+        on="datetime",
+        direction="backward",
+    ).reset_index(drop=True)
+    features = features_m5 + list(mapa_h1.values())
 
     # Alvo 1: direção em onda maior (HORIZONTE_DIRECAO = 18 candles = 1h30)
     retorno_futuro = d["close"].shift(-HORIZONTE_DIRECAO) - d["close"]
@@ -232,7 +243,7 @@ def avaliar_par(par: str, intervalo: str) -> str | None:
     prob_tim = 0.0
 
     if p_ativo < LIMIAR_REGIME:
-        print(f"{par} [{intervalo}]: ML classificou mercado morto/lateral (P_ativo={p_ativo:.1%})")
+        print(f"{par} [M5+H1]: ML classificou mercado morto/lateral (P_ativo={p_ativo:.1%})")
         return None
 
     if p_alta >= LIMIAR_DIRECAO and p_timing_compra >= LIMIAR_TIMING:
@@ -249,14 +260,13 @@ def avaliar_par(par: str, intervalo: str) -> str | None:
         tp = preco - dist_tp
 
     if not direcao:
-        print(f"{par} [{intervalo}]: sem janela (Alta={p_alta:.1%}, T_C={p_timing_compra:.1%}, T_V={p_timing_venda:.1%})")
+        print(f"{par} [M5+H1]: sem janela (Alta={p_alta:.1%}, T_C={p_timing_compra:.1%}, T_V={p_timing_venda:.1%})")
         return None
 
     brt = timezone(timedelta(hours=-3))
     agora = datetime.now(brt)
-    passo_min = 60 if intervalo == '1h' else 5
-    tf_label = 'H1' if intervalo == '1h' else 'M5'
-    fim_janela = agora + timedelta(minutes=passo_min * JANELA_CANDLES)
+    tf_label = 'M5+H1'
+    fim_janela = agora + timedelta(minutes=5 * JANELA_CANDLES)
 
     entrada_ref = zona_min if direcao == "COMPRA" else zona_max
     sl = entrada_ref - dist_sl if direcao == "COMPRA" else entrada_ref + dist_sl
@@ -296,34 +306,31 @@ def main() -> None:
         print(f"Fora da sessão de Londres ({agora_londres:%d/%m %H:%M %Z}). Nenhuma chamada feita.")
         return
 
-    agora_londres = datetime.now(ZoneInfo("Europe/London"))
-    tfs_ativos = ["5min"]
-    if agora_londres.minute < 15:
-        tfs_ativos.append("1h")
-    tarefas = [(par, tf) for tf in tfs_ativos for par in PARES]
-    for i, (par, tf) in enumerate(tarefas):
+    for i, par in enumerate(PARES):
         try:
-            mensagem = avaliar_par(par, tf)
+            mensagem = avaliar_par(par)
             if mensagem:
-                chave_cd = f"{par.replace('/', '_')}_{tf}"
-                arq_cd = os.path.join(PASTA_DADOS, f"cooldown_{chave_cd}.txt")
-                agora_ts = time.time()
-                os.makedirs(PASTA_DADOS, exist_ok=True)
-                pode_enviar = True
-                if os.path.exists(arq_cd):
-                    try:
-                        ultimo_ts = float(open(arq_cd, encoding="utf-8").read().strip())
-                        if (agora_ts - ultimo_ts) < COOLDOWN_MINUTOS * 60:
-                            pode_enviar = False
-                            print(f"{par} [{tf}]: em cooldown de {COOLDOWN_MINUTOS} min, alerta repetido ignorado.")
-                    except ValueError:
-                        pass
-                if pode_enviar:
+                if "COOLDOWN_MINUTOS" in globals():
+                    arq_cd = os.path.join(PASTA_DADOS, f"cooldown_{par.replace('/', '_')}_M5H1.txt")
+                    agora_ts = time.time()
+                    os.makedirs(PASTA_DADOS, exist_ok=True)
+                    pode_enviar = True
+                    if os.path.exists(arq_cd):
+                        try:
+                            ultimo_ts = float(open(arq_cd, encoding="utf-8").read().strip())
+                            if (agora_ts - ultimo_ts) < COOLDOWN_MINUTOS * 60:
+                                pode_enviar = False
+                                print(f"{par} [M5+H1]: em cooldown de {COOLDOWN_MINUTOS} min, alerta repetido ignorado.")
+                        except ValueError:
+                            pass
+                    if pode_enviar:
+                        enviar_telegram(mensagem)
+                        open(arq_cd, "w", encoding="utf-8").write(str(agora_ts))
+                else:
                     enviar_telegram(mensagem)
-                    open(arq_cd, "w", encoding="utf-8").write(str(agora_ts))
         except Exception as erro:
-            print(f"Falha em {par} [{tf}]: {erro}")
-        if i < len(tarefas) - 1:
+            print(f"Falha em {par} [M5+H1]: {erro}")
+        if i < len(PARES) - 1:
             time.sleep(PAUSA_API_SEGUNDOS)
 
 
