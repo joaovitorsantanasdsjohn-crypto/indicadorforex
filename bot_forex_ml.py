@@ -151,11 +151,14 @@ def criar_modelo() -> object:
 
 def avaliar_par(par: str) -> str | None:
     df_m5 = buscar_candles(par, "5min")
+    time.sleep(PAUSA_API_SEGUNDOS)
     df_h1 = buscar_candles(par, "1h")
     d, features_m5 = calcular_features(df_m5)
     d_h1, features_h1 = calcular_features(df_h1)
     mapa_h1 = {col: f"h1_{col}" for col in features_h1}
     d_h1_sel = d_h1[["datetime"] + features_h1].rename(columns=mapa_h1).sort_values("datetime")
+
+    # Alvo 1: direção em onda maior (HORIZONTE_DIRECAO = 18 candles = 1h30)
     d = pd.merge_asof(
         d.sort_values("datetime"),
         d_h1_sel,
@@ -164,7 +167,6 @@ def avaliar_par(par: str) -> str | None:
     ).reset_index(drop=True)
     features = features_m5 + list(mapa_h1.values())
 
-    # Alvo 1: direção em onda maior (HORIZONTE_DIRECAO = 18 candles = 1h30)
     retorno_futuro = d["close"].shift(-HORIZONTE_DIRECAO) - d["close"]
     d["alvo_alta"] = (retorno_futuro > 0.35 * d["atr"]).astype(int)
     max_amp = d["high"].iloc[::-1].rolling(HORIZONTE_DIRECAO).max().iloc[::-1].shift(-1)
