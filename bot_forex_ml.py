@@ -157,9 +157,6 @@ def avaliar_par(par: str) -> str | None:
     d_h1, features_h1 = calcular_features(df_h1)
     mapa_h1 = {col: f"h1_{col}" for col in features_h1}
     d_h1_sel = d_h1[["datetime"] + features_h1].rename(columns=mapa_h1).sort_values("datetime")
-
-    # Alvo 1: direção em onda maior (HORIZONTE_DIRECAO = 18 candles = 1h30)
-
     d = pd.merge_asof(
         d.sort_values("datetime"),
         d_h1_sel,
@@ -173,124 +170,41 @@ def avaliar_par(par: str) -> str | None:
     max_amp = d["high"].iloc[::-1].rolling(HORIZONTE_DIRECAO).max().iloc[::-1].shift(-1)
     min_amp = d["low"].iloc[::-1].rolling(HORIZONTE_DIRECAO).min().iloc[::-1].shift(-1)
     d["alvo_ativo"] = ((max_amp - min_amp) >= 2.20 * d["atr"]).astype(int)
-    d["alvo_momento_c"] = ((d["timing_compra"] == 1) & (d["alvo_alta"] == 1) & (d["alvo_ativo"] == 1) & (min_janela >= d["close"] - 0.35 * d["atr"])).astype(int)
-    d["alvo_momento_v"] = ((d["timing_venda"] == 1) & (d["alvo_alta"] == 0) & (d["alvo_ativo"] == 1) & (max_janela <= d["close"] + 0.35 * d["atr"])).astype(int)
 
-    # Alvo 2 (timing): recuo controlado nas próximas 2 velas seguido de expansão maior
-    min_janela = pd.concat([d["low"].shift(-1), d["low"].shift(-2)], axis=1).min(axis=1)
-    max_janela = pd.concat([d["high"].shift(-1), d["high"].shift(-2)], axis=1).max(axis=1)
-    max_futuro = d["high"].iloc[::-1].rolling(HORIZONTE_DIRECAO).max().iloc[::-1].shift(-1)
-    min_futuro = d["low"].iloc[::-1].rolling(HORIZONTE_DIRECAO).min().iloc[::-1].shift(-1)
-
-    pip_val = 0.01 if "JPY" in par else 0.0001
-    # triple_barrier: so marca 1 quando TP (1:2) e atingido ANTES do SL no horizonte
     n = len(d)
     tc = np.zeros(n, dtype=int)
     tv = np.zeros(n, dtype=int)
-    closes = d["close"].to_numpy()
-    highs = d["high"].to_numpy()
-    lows = d["low"].to_numpy()
-    atrs = d["atr"].to_numpy()
+    cl = d["close"].to_numpy()
+    hi = d["high"].to_numpy()
+    lo = d["low"].to_numpy()
+    at = d["atr"].to_numpy()
     for i in range(n - HORIZONTE_DIRECAO):
-        a = atrs[i]
+        a = at[i]
         if np.isnan(a) or a <= 0:
             continue
-        c = closes[i]
+        c = cl[i]
         sl_d = 1.00 * a
         tp_d = sl_d * RAZAO_RR
         for k in range(i + 1, i + 1 + HORIZONTE_DIRECAO):
-            if lows[k] <= c - sl_d:
+            if lo[k] <= c - sl_d:
                 break
-            if highs[k] >= c + tp_d:
+            if hi[k] >= c + tp_d:
                 tc[i] = 1
                 break
         for k in range(i + 1, i + 1 + HORIZONTE_DIRECAO):
-            if highs[k] >= c + sl_d:
+            if hi[k] >= c + sl_d:
                 break
-            if lows[k] <= c - tp_d:
+            if lo[k] <= c - tp_d:
                 tv[i] = 1
                 break
     d["timing_compra"] = tc
     d["timing_venda"] = tv
 
-    if "timing_compra" not in d.columns:
-        _tc, _tv = np.zeros(len(d), dtype=int), np.zeros(len(d), dtype=int)
-        _cl, _hi, _lo, _at = d["close"].to_numpy(), d["high"].to_numpy(), d["low"].to_numpy(), d["atr"].to_numpy()
-        for _i in range(len(d) - HORIZONTE_DIRECAO):
-            _a = _at[_i]
-            if np.isnan(_a) or _a <= 0: continue
-            _c, _sl, _tp = _cl[_i], 1.00 * _a, 1.00 * _a * RAZAO_RR
-            for _k in range(_i + 1, _i + 1 + HORIZONTE_DIRECAO):
-                if _lo[_k] <= _c - _sl: break
-                if _hi[_k] >= _c + _tp: _tc[_i] = 1; break
-            for _k in range(_i + 1, _i + 1 + HORIZONTE_DIRECAO):
-                if _hi[_k] >= _c + _sl: break
-                if _lo[_k] <= _c - _tp: _tv[_i] = 1; break
-        d["timing_compra"], d["timing_venda"] = _tc, _tv
-        _mj = pd.concat([d["low"].shift(-1), d["low"].shift(-2)], axis=1).min(axis=1)
-        _xj = pd.concat([d["high"].shift(-1), d["high"].shift(-2)], axis=1).max(axis=1)
-        d["alvo_momento_c"] = ((d["timing_compra"] == 1) & (d["alvo_alta"] == 1) & (d["alvo_ativo"] == 1) & (_mj >= d["close"] - 0.35 * d["atr"])).astype(int)
-        d["alvo_momento_v"] = ((d["timing_venda"] == 1) & (d["alvo_alta"] == 0) & (d["alvo_ativo"] == 1) & (_xj <= d["close"] + 0.35 * d["atr"])).astype(int)
-    _ret = d["close"].shift(-HORIZONTE_DIRECAO) - d["close"]
-    d["alvo_alta"] = (_ret > 0.35 * d["atr"]).astype(int)
-    _mx = d["high"].iloc[::-1].rolling(HORIZONTE_DIRECAO).max().iloc[::-1].shift(-1)
-    _mn = d["low"].iloc[::-1].rolling(HORIZONTE_DIRECAO).min().iloc[::-1].shift(-1)
-    d["alvo_ativo"] = ((_mx - _mn) >= 2.20 * d["atr"]).astype(int)
-    _tc, _tv = np.zeros(len(d), dtype=int), np.zeros(len(d), dtype=int)
-    _cl, _hi, _lo, _at = d["close"].to_numpy(), d["high"].to_numpy(), d["low"].to_numpy(), d["atr"].to_numpy()
-    for _i in range(len(d) - HORIZONTE_DIRECAO):
-        _a = _at[_i]
-        if np.isnan(_a) or _a <= 0:
-            continue
-        _c, _sl, _tp = _cl[_i], 1.00 * _a, 1.00 * _a * RAZAO_RR
-        for _k in range(_i + 1, _i + 1 + HORIZONTE_DIRECAO):
-            if _lo[_k] <= _c - _sl:
-                break
-            if _hi[_k] >= _c + _tp:
-                _tc[_i] = 1
-                break
-        for _k in range(_i + 1, _i + 1 + HORIZONTE_DIRECAO):
-            if _hi[_k] >= _c + _sl:
-                break
-            if _lo[_k] <= _c - _tp:
-                _tv[_i] = 1
-                break
-    d["timing_compra"] = _tc
-    d["timing_venda"] = _tv
-    _mj = pd.concat([d["low"].shift(-1), d["low"].shift(-2)], axis=1).min(axis=1)
-    _xj = pd.concat([d["high"].shift(-1), d["high"].shift(-2)], axis=1).max(axis=1)
-    d["alvo_momento_c"] = ((d["timing_compra"] == 1) & (d["alvo_alta"] == 1) & (d["alvo_ativo"] == 1) & (_mj >= d["close"] - 0.35 * d["atr"])).astype(int)
-    d["alvo_momento_v"] = ((d["timing_venda"] == 1) & (d["alvo_alta"] == 0) & (d["alvo_ativo"] == 1) & (_xj <= d["close"] + 0.35 * d["atr"])).astype(int)
-    _ret = d["close"].shift(-HORIZONTE_DIRECAO) - d["close"]
-    d["alvo_alta"] = (_ret > 0.35 * d["atr"]).astype(int)
-    _mx = d["high"].iloc[::-1].rolling(HORIZONTE_DIRECAO).max().iloc[::-1].shift(-1)
-    _mn = d["low"].iloc[::-1].rolling(HORIZONTE_DIRECAO).min().iloc[::-1].shift(-1)
-    d["alvo_ativo"] = ((_mx - _mn) >= 2.20 * d["atr"]).astype(int)
-    _tc, _tv = np.zeros(len(d), dtype=int), np.zeros(len(d), dtype=int)
-    _cl, _hi, _lo, _at = d["close"].to_numpy(), d["high"].to_numpy(), d["low"].to_numpy(), d["atr"].to_numpy()
-    for _i in range(len(d) - HORIZONTE_DIRECAO):
-        _a = _at[_i]
-        if np.isnan(_a) or _a <= 0:
-            continue
-        _c, _sl, _tp = _cl[_i], 1.00 * _a, 1.00 * _a * RAZAO_RR
-        for _k in range(_i + 1, _i + 1 + HORIZONTE_DIRECAO):
-            if _lo[_k] <= _c - _sl:
-                break
-            if _hi[_k] >= _c + _tp:
-                _tc[_i] = 1
-                break
-        for _k in range(_i + 1, _i + 1 + HORIZONTE_DIRECAO):
-            if _hi[_k] >= _c + _sl:
-                break
-            if _lo[_k] <= _c - _tp:
-                _tv[_i] = 1
-                break
-    d["timing_compra"] = _tc
-    d["timing_venda"] = _tv
-    _mj = pd.concat([d["low"].shift(-1), d["low"].shift(-2)], axis=1).min(axis=1)
-    _xj = pd.concat([d["high"].shift(-1), d["high"].shift(-2)], axis=1).max(axis=1)
-    d["alvo_momento_c"] = ((d["timing_compra"] == 1) & (d["alvo_alta"] == 1) & (d["alvo_ativo"] == 1) & (_mj >= d["close"] - 0.35 * d["atr"])).astype(int)
-    d["alvo_momento_v"] = ((d["timing_venda"] == 1) & (d["alvo_alta"] == 0) & (d["alvo_ativo"] == 1) & (_xj <= d["close"] + 0.35 * d["atr"])).astype(int)
+    mj = pd.concat([d["low"].shift(-1), d["low"].shift(-2)], axis=1).min(axis=1)
+    xj = pd.concat([d["high"].shift(-1), d["high"].shift(-2)], axis=1).max(axis=1)
+    d["alvo_momento_c"] = ((tc == 1) & (d["alvo_alta"] == 1) & (d["alvo_ativo"] == 1) & (mj >= d["close"] - 0.35 * d["atr"])).astype(int)
+    d["alvo_momento_v"] = ((tv == 1) & (d["alvo_alta"] == 0) & (d["alvo_ativo"] == 1) & (xj <= d["close"] + 0.35 * d["atr"])).astype(int)
+
     treino = d.iloc[:-HORIZONTE_DIRECAO].dropna(subset=features).copy()
     atual = d.iloc[[-1]].dropna(subset=features)
     if len(treino) < 180 or atual.empty:
@@ -319,41 +233,32 @@ def avaliar_par(par: str) -> str | None:
     pip = 0.01 if "JPY" in par else 0.0001
     casas = 3 if "JPY" in par else 5
 
-    # Distância de Stop Loss respeitando piso mínimo (Olymptrade) e alvo 1:2
     dist_sl_pct = preco * (SL_MINIMO_PCT_100X / (100.0 * MULTIPLICADOR))
     dist_sl = max(MULT_ATR_SL * atr, SL_MINIMO_PIPS * pip, dist_sl_pct)
     dist_tp = dist_sl * RAZAO_RR
 
-    direcao = None
-    prob_dir = 0.0
-    prob_tim = 0.0
-
     if p_ativo < LIMIAR_REGIME:
-        print(f"{par} [M5+H1]: ML classificou mercado morto/lateral (P_ativo={p_ativo:.1%})")
+        print(f"{par} [M5+H1]: mercado morto/lateral (P_ativo={p_ativo:.1%})")
         return None
 
+    direcao = None
+    prob_dir = prob_tim = prob_mom = 0.0
     if p_alta >= LIMIAR_DIRECAO and p_timing_compra >= LIMIAR_TIMING and p_momento_c >= LIMIAR_MOMENTO:
         direcao = "COMPRA"
         prob_dir, prob_tim, prob_mom = p_alta, p_timing_compra, p_momento_c
         zona_min, zona_max = preco - 0.35 * atr, preco + 0.05 * atr
-        sl = preco - dist_sl
-        tp = preco + dist_tp
     elif p_baixa >= LIMIAR_DIRECAO and p_timing_venda >= LIMIAR_TIMING and p_momento_v >= LIMIAR_MOMENTO:
         direcao = "VENDA"
         prob_dir, prob_tim, prob_mom = p_baixa, p_timing_venda, p_momento_v
         zona_min, zona_max = preco - 0.05 * atr, preco + 0.35 * atr
-        sl = preco + dist_sl
-        tp = preco - dist_tp
 
     if not direcao:
-        print(f"{par} [M5+H1]: sem janela (Alta={p_alta:.1%}, T_C={p_timing_compra:.1%}, T_V={p_timing_venda:.1%})")
+        print(f"{par} [M5+H1]: sem janela (Alta={p_alta:.1%}, T_C={p_timing_compra:.1%}, T_V={p_timing_venda:.1%}, Ativo={p_ativo:.1%}, M_C={p_momento_c:.1%}, M_V={p_momento_v:.1%})")
         return None
 
     brt = timezone(timedelta(hours=-3))
     agora = datetime.now(brt)
-    tf_label = 'M5+H1'
     fim_janela = agora + timedelta(minutes=5 * JANELA_CANDLES)
-
     entrada_ref = zona_min if direcao == "COMPRA" else zona_max
     sl = entrada_ref - dist_sl if direcao == "COMPRA" else entrada_ref + dist_sl
     tp = entrada_ref + dist_tp if direcao == "COMPRA" else entrada_ref - dist_tp
@@ -364,7 +269,7 @@ def avaliar_par(par: str) -> str | None:
     icone = "🟢" if direcao == "COMPRA" else "🔴"
 
     return (
-        f"{icone} JANELA DE {direcao} | {par} ({tf_label} • {MULTIPLICADOR}x)\n"
+        f"{icone} JANELA DE {direcao} | {par} (M5+H1 • {MULTIPLICADOR}x)\n"
         f"📊 Direção: {prob_dir:.1%} | Timing: {prob_tim:.1%} | Ativo: {p_ativo:.1%} | Momento: {prob_mom:.1%}\n"
         f"🎯 Entrada pendente: {entrada_ref:.{casas}f} (faixa {zona_min:.{casas}f} a {zona_max:.{casas}f})\n"
         f"⏱️ Validade: {agora:%H:%M} até {fim_janela:%H:%M} (BRT)\n"
