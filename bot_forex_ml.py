@@ -159,6 +159,7 @@ def avaliar_par(par: str) -> str | None:
     d_h1_sel = d_h1[["datetime"] + features_h1].rename(columns=mapa_h1).sort_values("datetime")
 
     # Alvo 1: direção em onda maior (HORIZONTE_DIRECAO = 18 candles = 1h30)
+
     d = pd.merge_asof(
         d.sort_values("datetime"),
         d_h1_sel,
