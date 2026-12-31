@@ -31,9 +31,10 @@ RAZAO_RR = 2.0            # Risco/Retorno 1:2 (Take Profit = 2x o Stop Loss)
 HORIZONTE_DIRECAO = 18    # Avalia movimento maior: 18 candles M5 (1h30)
 JANELA_CANDLES = 2
 COOLDOWN_MINUTOS = 30     # Evita alertas repetidos no mesmo par/timeframe por 30 min        # Validade da janela de entrada: 2 candles (10 min)
-LIMIAR_DIRECAO = 0.58     # Probabilidade mínima de direção (58%)
+LIMIAR_DIRECAO = 0.68     # Probabilidade mínima de direção (58%)
 LIMIAR_TIMING = 0.66      # Timing mais rigido (aprendido pelo ML)
-LIMIAR_REGIME = 0.65      # Probabilidade mínima aprendida pelo ML de mercado ativo (não lateral)      # Probabilidade mínima de timing (56%)
+LIMIAR_REGIME = 0.65
+LIMIAR_MOMENTO = 0.72      # Probabilidade mínima aprendida pelo ML de mercado ativo (não lateral)      # Probabilidade mínima de timing (56%)
 PAUSA_API_SEGUNDOS = 8.5  # Respeita o limite gratuito por minuto da Twelve Data
 
 
@@ -169,6 +170,8 @@ def avaliar_par(par: str) -> str | None:
     max_amp = d["high"].iloc[::-1].rolling(HORIZONTE_DIRECAO).max().iloc[::-1].shift(-1)
     min_amp = d["low"].iloc[::-1].rolling(HORIZONTE_DIRECAO).min().iloc[::-1].shift(-1)
     d["alvo_ativo"] = ((max_amp - min_amp) >= 2.20 * d["atr"]).astype(int)
+    d["alvo_momento_c"] = ((d["timing_compra"] == 1) & (d["alvo_alta"] == 1) & (d["alvo_ativo"] == 1) & (min_janela >= d["close"] - 0.35 * d["atr"])).astype(int)
+    d["alvo_momento_v"] = ((d["timing_venda"] == 1) & (d["alvo_alta"] == 0) & (d["alvo_ativo"] == 1) & (max_janela <= d["close"] + 0.35 * d["atr"])).astype(int)
 
     # Alvo 2 (timing): recuo controlado nas próximas 2 velas seguido de expansão maior
     min_janela = pd.concat([d["low"].shift(-1), d["low"].shift(-2)], axis=1).min(axis=1)
@@ -227,6 +230,8 @@ def avaliar_par(par: str) -> str | None:
     p_timing_compra = _prob("timing_compra")
     p_timing_venda = _prob("timing_venda")
     p_ativo = _prob("alvo_ativo")
+    p_momento_c = _prob("alvo_momento_c")
+    p_momento_v = _prob("alvo_momento_v")
 
     preco = float(atual["close"].iloc[0])
     atr = float(atual["atr"].iloc[0])
@@ -246,15 +251,15 @@ def avaliar_par(par: str) -> str | None:
         print(f"{par} [M5+H1]: ML classificou mercado morto/lateral (P_ativo={p_ativo:.1%})")
         return None
 
-    if p_alta >= LIMIAR_DIRECAO and p_timing_compra >= LIMIAR_TIMING:
+    if p_alta >= LIMIAR_DIRECAO and p_timing_compra >= LIMIAR_TIMING and p_momento_c >= LIMIAR_MOMENTO:
         direcao = "COMPRA"
-        prob_dir, prob_tim = p_alta, p_timing_compra
+        prob_dir, prob_tim, prob_mom = p_alta, p_timing_compra, p_momento_c
         zona_min, zona_max = preco - 0.35 * atr, preco + 0.05 * atr
         sl = preco - dist_sl
         tp = preco + dist_tp
-    elif p_baixa >= LIMIAR_DIRECAO and p_timing_venda >= LIMIAR_TIMING:
+    elif p_baixa >= LIMIAR_DIRECAO and p_timing_venda >= LIMIAR_TIMING and p_momento_v >= LIMIAR_MOMENTO:
         direcao = "VENDA"
-        prob_dir, prob_tim = p_baixa, p_timing_venda
+        prob_dir, prob_tim, prob_mom = p_baixa, p_timing_venda, p_momento_v
         zona_min, zona_max = preco - 0.05 * atr, preco + 0.35 * atr
         sl = preco + dist_sl
         tp = preco - dist_tp
@@ -279,7 +284,7 @@ def avaliar_par(par: str) -> str | None:
 
     return (
         f"{icone} JANELA DE {direcao} | {par} ({tf_label} • {MULTIPLICADOR}x)\n"
-        f"📊 Direção: {prob_dir:.1%} | Timing: {prob_tim:.1%} | Ativo: {p_ativo:.1%}\n"
+        f"📊 Direção: {prob_dir:.1%} | Timing: {prob_tim:.1%} | Ativo: {p_ativo:.1%} | Momento: {prob_mom:.1%}\n"
         f"🎯 Entrada pendente: {entrada_ref:.{casas}f} (faixa {zona_min:.{casas}f} a {zona_max:.{casas}f})\n"
         f"⏱️ Validade: {agora:%H:%M} até {fim_janela:%H:%M} (BRT)\n"
         f"🛑 Stop Loss: -{risco_pct_mult:.1f}% em {MULTIPLICADOR}x ({sl_pips:.1f} pips | {sl:.{casas}f})\n"
