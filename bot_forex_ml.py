@@ -231,6 +231,66 @@ def avaliar_par(par: str) -> str | None:
         _xj = pd.concat([d["high"].shift(-1), d["high"].shift(-2)], axis=1).max(axis=1)
         d["alvo_momento_c"] = ((d["timing_compra"] == 1) & (d["alvo_alta"] == 1) & (d["alvo_ativo"] == 1) & (_mj >= d["close"] - 0.35 * d["atr"])).astype(int)
         d["alvo_momento_v"] = ((d["timing_venda"] == 1) & (d["alvo_alta"] == 0) & (d["alvo_ativo"] == 1) & (_xj <= d["close"] + 0.35 * d["atr"])).astype(int)
+    _ret = d["close"].shift(-HORIZONTE_DIRECAO) - d["close"]
+    d["alvo_alta"] = (_ret > 0.35 * d["atr"]).astype(int)
+    _mx = d["high"].iloc[::-1].rolling(HORIZONTE_DIRECAO).max().iloc[::-1].shift(-1)
+    _mn = d["low"].iloc[::-1].rolling(HORIZONTE_DIRECAO).min().iloc[::-1].shift(-1)
+    d["alvo_ativo"] = ((_mx - _mn) >= 2.20 * d["atr"]).astype(int)
+    _tc, _tv = np.zeros(len(d), dtype=int), np.zeros(len(d), dtype=int)
+    _cl, _hi, _lo, _at = d["close"].to_numpy(), d["high"].to_numpy(), d["low"].to_numpy(), d["atr"].to_numpy()
+    for _i in range(len(d) - HORIZONTE_DIRECAO):
+        _a = _at[_i]
+        if np.isnan(_a) or _a <= 0:
+            continue
+        _c, _sl, _tp = _cl[_i], 1.00 * _a, 1.00 * _a * RAZAO_RR
+        for _k in range(_i + 1, _i + 1 + HORIZONTE_DIRECAO):
+            if _lo[_k] <= _c - _sl:
+                break
+            if _hi[_k] >= _c + _tp:
+                _tc[_i] = 1
+                break
+        for _k in range(_i + 1, _i + 1 + HORIZONTE_DIRECAO):
+            if _hi[_k] >= _c + _sl:
+                break
+            if _lo[_k] <= _c - _tp:
+                _tv[_i] = 1
+                break
+    d["timing_compra"] = _tc
+    d["timing_venda"] = _tv
+    _mj = pd.concat([d["low"].shift(-1), d["low"].shift(-2)], axis=1).min(axis=1)
+    _xj = pd.concat([d["high"].shift(-1), d["high"].shift(-2)], axis=1).max(axis=1)
+    d["alvo_momento_c"] = ((d["timing_compra"] == 1) & (d["alvo_alta"] == 1) & (d["alvo_ativo"] == 1) & (_mj >= d["close"] - 0.35 * d["atr"])).astype(int)
+    d["alvo_momento_v"] = ((d["timing_venda"] == 1) & (d["alvo_alta"] == 0) & (d["alvo_ativo"] == 1) & (_xj <= d["close"] + 0.35 * d["atr"])).astype(int)
+    _ret = d["close"].shift(-HORIZONTE_DIRECAO) - d["close"]
+    d["alvo_alta"] = (_ret > 0.35 * d["atr"]).astype(int)
+    _mx = d["high"].iloc[::-1].rolling(HORIZONTE_DIRECAO).max().iloc[::-1].shift(-1)
+    _mn = d["low"].iloc[::-1].rolling(HORIZONTE_DIRECAO).min().iloc[::-1].shift(-1)
+    d["alvo_ativo"] = ((_mx - _mn) >= 2.20 * d["atr"]).astype(int)
+    _tc, _tv = np.zeros(len(d), dtype=int), np.zeros(len(d), dtype=int)
+    _cl, _hi, _lo, _at = d["close"].to_numpy(), d["high"].to_numpy(), d["low"].to_numpy(), d["atr"].to_numpy()
+    for _i in range(len(d) - HORIZONTE_DIRECAO):
+        _a = _at[_i]
+        if np.isnan(_a) or _a <= 0:
+            continue
+        _c, _sl, _tp = _cl[_i], 1.00 * _a, 1.00 * _a * RAZAO_RR
+        for _k in range(_i + 1, _i + 1 + HORIZONTE_DIRECAO):
+            if _lo[_k] <= _c - _sl:
+                break
+            if _hi[_k] >= _c + _tp:
+                _tc[_i] = 1
+                break
+        for _k in range(_i + 1, _i + 1 + HORIZONTE_DIRECAO):
+            if _hi[_k] >= _c + _sl:
+                break
+            if _lo[_k] <= _c - _tp:
+                _tv[_i] = 1
+                break
+    d["timing_compra"] = _tc
+    d["timing_venda"] = _tv
+    _mj = pd.concat([d["low"].shift(-1), d["low"].shift(-2)], axis=1).min(axis=1)
+    _xj = pd.concat([d["high"].shift(-1), d["high"].shift(-2)], axis=1).max(axis=1)
+    d["alvo_momento_c"] = ((d["timing_compra"] == 1) & (d["alvo_alta"] == 1) & (d["alvo_ativo"] == 1) & (_mj >= d["close"] - 0.35 * d["atr"])).astype(int)
+    d["alvo_momento_v"] = ((d["timing_venda"] == 1) & (d["alvo_alta"] == 0) & (d["alvo_ativo"] == 1) & (_xj <= d["close"] + 0.35 * d["atr"])).astype(int)
     treino = d.iloc[:-HORIZONTE_DIRECAO].dropna(subset=features).copy()
     atual = d.iloc[[-1]].dropna(subset=features)
     if len(treino) < 180 or atual.empty:
