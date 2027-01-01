@@ -5,7 +5,9 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 import requests
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import TimeSeriesSplit
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
@@ -31,10 +33,10 @@ RAZAO_RR = 2.0            # Risco/Retorno 1:2 (Take Profit = 2x o Stop Loss)
 HORIZONTE_DIRECAO = 18    # Avalia movimento maior: 18 candles M5 (1h30)
 JANELA_CANDLES = 2
 COOLDOWN_MINUTOS = 30     # Evita alertas repetidos no mesmo par/timeframe por 30 min        # Validade da janela de entrada: 2 candles (10 min)
-LIMIAR_DIRECAO = 0.68     # Probabilidade mínima de direção (58%)
-LIMIAR_TIMING = 0.66      # Timing mais rigido (aprendido pelo ML)
-LIMIAR_REGIME = 0.65
-LIMIAR_MOMENTO = 0.72      # Probabilidade mínima aprendida pelo ML de mercado ativo (não lateral)      # Probabilidade mínima de timing (56%)
+LIMIAR_DIRECAO = 0.58     # Probabilidade mínima de direção (58%)
+LIMIAR_TIMING = 0.48      # Timing mais rigido (aprendido pelo ML)
+LIMIAR_REGIME = 0.55
+LIMIAR_MOMENTO = 0.45      # Probabilidade mínima aprendida pelo ML de mercado ativo (não lateral)      # Probabilidade mínima de timing (56%)
 PAUSA_API_SEGUNDOS = 8.5  # Respeita o limite gratuito por minuto da Twelve Data
 
 
@@ -143,14 +145,22 @@ def calcular_features(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
 
 
 def criar_modelo() -> object:
-    return make_pipeline(
+    base = make_pipeline(
         StandardScaler(),
-        LogisticRegression(C=0.15, max_iter=500, class_weight="balanced"),
+        LogisticRegression(C=0.08, max_iter=500),
     )
-
+    return CalibratedClassifierCV(
+        estimator=base,
+        method="sigmoid",
+        cv=TimeSeriesSplit(n_splits=3),
+    )
 
 def avaliar_par(par: str) -> str | None:
     df_m5 = buscar_candles(par, "5min")
+    atraso_min = (datetime.now(timezone.utc) - df_m5["datetime"].iloc[-1]).total_seconds() / 60.0
+    if atraso_min > 20:
+        print(f"{par} [M5+H1]: mercado parado/feriado (ultimo candle ha {atraso_min:.0f} min).")
+        return None
     time.sleep(PAUSA_API_SEGUNDOS)
     df_h1 = buscar_candles(par, "1h")
     d, features_m5 = calcular_features(df_m5)
@@ -183,7 +193,7 @@ def avaliar_par(par: str) -> str | None:
         if np.isnan(a) or a <= 0:
             continue
         c = cl[i]
-        sl_d = 1.00 * a
+        sl_d = max(MULT_ATR_SL * a, SL_MINIMO_PIPS * pip_val, c * (SL_MINIMO_PCT_100X / (100.0 * MULTIPLICADOR)))
         tp_d = sl_d * RAZAO_RR
         for k in range(i + 1, i + 1 + HORIZONTE_DIRECAO):
             if lo[k] <= c - sl_d:
@@ -215,8 +225,8 @@ def avaliar_par(par: str) -> str | None:
 
     def _prob(col: str) -> float:
         y = treino[col]
-        if y.nunique() < 2:
-            return float(y.iloc[0])
+        if y.nunique() < 2 or int(y.sum()) < 8 or int((1 - y).sum()) < 8:
+            return float(y.mean())
         m = criar_modelo().fit(X_treino, y)
         return float(m.predict_proba(X_atual)[0][1])
 
@@ -285,7 +295,7 @@ def enviar_telegram(texto: str) -> None:
 
 def dentro_sessao_londres() -> bool:
     agora_brt = datetime.now(timezone(timedelta(hours=-3)))
-    if agora_brt.weekday() >= 5:
+    if agora_brt.weekday() >= 5 or (agora_brt.month, agora_brt.day) in ((1, 1), (12, 25)):
         return False
     minutos = agora_brt.hour * 60 + agora_brt.minute
     return (7 * 60) <= minutos < (12 * 60)
